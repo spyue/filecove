@@ -272,6 +272,79 @@ check "the subfolder count is right" "2 files" "$inside"
 check "ls --all lists every file" "docs/sub/b.txt" "$(tower ls --all)"
 check "ls of an empty folder says so" "no files in nothing/" "$(tower ls nothing)"
 
+# ==================== SLICE 11: push -r (whole folders, skipping unchanged files) ====================
+
+echo "== push -r =="
+P="$TMP/tower/work/proj"
+mkdir -p "$P/sub" "$P/.git"
+echo "apple" >"$P/a.txt"
+echo "b" >"$P/sub/b.txt"
+echo "spaced" >"$P/sub/with space.txt"
+echo "secret" >"$P/.hidden"
+echo "git stuff" >"$P/.git/config"
+ln -s a.txt "$P/link.txt"
+
+check "push -r uploads every normal file" "pushed 3 files. 0 unchaged" "$(tower push -r proj)"
+all=$(tower ls --all)
+check "the default name is the folder's own name" "proj/a.txt" "$all"
+check "subfolders keep their layout" "proj/sub/b.txt" "$all"
+check "names with spaces work" "proj/sub/with space.txt" "$all"
+if echo "$all" | grep -q -e "proj/.hidden" -e "proj/.git" -e "proj/link.txt"; then
+  fail "hidden files and symlinks are skipped" "one of them was uploaded"
+else
+  pass "hidden files and symlinks are skipped"
+fi
+
+check "pushing again skips unchanged files" "pushed 0 files. 3 unchaged" "$(tower push -r proj)"
+echo "b changed" >"$P/sub/b.txt"
+check "only the changed file is uploaded" "pushed 1 files. 2 unchaged" "$(tower push -r proj)"
+check "unchanged files get no new history" "1" "$(tower log proj/a.txt | grep -c ' put ')"
+check "a new name gets every file, even unchanged ones" "pushed 3 files. 0 unchaged" "$(tower push -r proj copy/)"
+check "push without -r explains folders" "is a folder" "$(tower push proj)"
+
+mkdir -p "$TMP/tower/work/badproj"
+echo "x" >"$TMP/tower/work/badproj/ok.txt"
+echo "x" >"$TMP/tower/work/badproj/$(printf 'tab\tname.txt')"
+check "a bad name stops the push" "nothing was pushed" "$(tower push -r badproj)"
+if tower ls --all | grep -q "badproj/"; then
+  fail "a bad name means nothing is uploaded" "part of badproj reached the server"
+else
+  pass "a bad name means nothing is uploaded"
+fi
+
+# ==================== SLICE 12: pull -r (whole folders) ====================
+
+echo "== pull -r =="
+check "pull -r reports what it pulled" "pulled 3 files" "$(laptop pull -r proj)"
+if diff -r -x '.*' -x 'link.txt' "$P" "$TMP/laptop/work/proj" >/dev/null; then
+  pass "pull -r recreates the folder exactly"
+else
+  fail "pull -r recreates the folder exactly" "$(diff -r -x '.*' -x 'link.txt' "$P" "$TMP/laptop/work/proj")"
+fi
+# a.txt was skipped by the later pushes because it never changed,
+# but it is still on the server under proj/, so pull -r must get it.
+check "pull -r gets files that later pushes skipped" "apple" "$(cat "$TMP/laptop/work/proj/a.txt" 2>&1)"
+check "pull -r gets the newest version" "b changed" "$(cat "$TMP/laptop/work/proj/sub/b.txt" 2>&1)"
+
+laptop pull -r proj/sub/ dest >/dev/null
+check "pull -r into a folder keeps the folder's name" "b changed" "$(cat "$TMP/laptop/work/dest/sub/b.txt" 2>&1)"
+check "pull -r of a missing folder explains why" "no files under nothing/" "$(laptop pull -r nothing)"
+check "--version can't be combined with -r" "cant be used with -r" "$(laptop pull -r proj --version abcd1234)"
+
+# Pretend the server was hacked: put an entry in its index whose name tries to
+# escape the folder. The server would never accept this name from an upload,
+# so the test writes it into index.tsv directly, then takes it out again.
+cp "$TMP/data/index.tsv" "$TMP/index.backup"
+good_hash=$(head -1 "$TMP/data/index.tsv" | cut -f1)
+printf '%s\t2\t0\tevil\tproj/../../escaped.txt\n' "$good_hash" >>"$TMP/data/index.tsv"
+check "pull -r refuses names that escape the folder" "refusing to pull" "$(laptop pull -r proj evil-dest)"
+if [ -e "$TMP/laptop/work/escaped.txt" ] || [ -e "$TMP/laptop/escaped.txt" ] || [ -d "$TMP/laptop/work/evil-dest" ]; then
+  fail "nothing is written when a name is refused" "a file or folder was created"
+else
+  pass "nothing is written when a name is refused"
+fi
+cp "$TMP/index.backup" "$TMP/data/index.tsv"
+
 #keep bottom
 echo "== server down =="
 kill "$SERVER_PID" 2>/dev/null

@@ -3,6 +3,7 @@
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
+import java.io.UncheckedIOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.URI;
@@ -11,23 +12,29 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 public class Client {
   static final Path HOME = Path.of(System.getProperty("user.home"));
@@ -116,8 +123,8 @@ public class Client {
     System.out.println("""
                 usage: cove COMMAND [ARGS]
                   ls [PREFIX]                           list files on the server
-                  push FILE [REMOTE]                    upload a file
-                  pull REMOTE [LOCAL] [--version HASH]  download a file
+                  push [-r] FILE [REMOTE]                    upload a file
+                  pull [-r] REMOTE [LOCAL] [--version HASH]  download a file
                   log [REMOTE]                          show history
                   rm REMOTE                             remove a file from the server
                   send FILE... DEVICE                   send files to DEVICE's inbox
@@ -131,12 +138,14 @@ public class Client {
     String version = null;
     boolean force = false;
     boolean all = false;
+    boolean recursive = false;
 
     for(int i = 0; i < argv.length; i++) {
       switch (argv[i]) {
         case "--get" -> get = true;
         case "--force" -> force = true;
         case "--all" -> all = true;
+        case "-r" -> recursive = true;
         case "--version" -> {
             if (i + 1 >= argv.length) {
               die("--version needs a hash after it");
@@ -166,8 +175,8 @@ public class Client {
     //add new commands here
     switch(command) {
       case "ls" -> cmdLs(args, all);
-      case "push" -> cmdPush(args);
-      case "pull" -> cmdPull(args, version);
+      case "push" -> cmdPush(args, recursive);
+      case "pull" -> cmdPull(args, version, recursive);
       case "log" -> cmdLog(args);
       case "rm" -> cmdRm(args);
       case "send" -> cmdSend(args);
@@ -274,7 +283,7 @@ public class Client {
   }
 
   static void printFile(Entry e) {
-    System.out.println(System.out.printf("%8s  %s  %-14s %s%n", human(e.size()), when(e.mtime()), e.device(), e.path()));
+    System.out.printf("%8s  %s  %-14s %s%n", human(e.size()), when(e.mtime()), e.device(), e.path());
   }
 
 //push handling
@@ -305,9 +314,20 @@ public class Client {
     }
   }
 
-  static void cmdPush(List<String> args) {
+  static void cmdPush(List<String> args, boolean recursive) {
     need(args, 1, 2, "push FILE [REMOTE]");
     Path file = Path.of(args.get(0));
+
+    if(recursive) {
+      pushFolder(file, args.size() > 1 ? args.get(1) : null);
+      return;
+    }
+
+    if (Files.isDirectory(file)) {
+      die(file + " is a folder | use 'cove push -r FOLDER' to push the whole folder");
+    }
+
+
     if (!Files.isRegularFile(file)) {
       die(file + " is not a file");
     }
@@ -337,8 +357,17 @@ public class Client {
     System.out.println("pulled " + remote + " -> " + local);
   }
 
-  static void cmdPull(List<String> args, String version) {
+  static void cmdPull(List<String> args, String version, boolean recursive) {
     need(args, 1, 2, "pull REMOTE [LOCAL] [--version HASH]");
+
+    if (recursive) {
+      if (version != null) {
+        die("--version currently only works on one file, cant be used with -r");
+      }
+      pullFolder(args.get(0), Path.of(args.size() > 1 ? args.get(1) : "."));
+      return;
+    }
+
     String remote = args.get(0);
     String name = Path.of(remote).getFileName().toString();
     Path local = Path.of(args.size() > 1 ? args.get(1) : name);
@@ -472,5 +501,168 @@ public class Client {
     }
 
     System.out.println("saved " + CONFIG + " for device " + newDevice + "; the server answered with " + count + " files");
+  }
+
+  //folder push (recursive)
+  static boolean isValidName(String path) {
+    if (path.isEmpty() || path.startsWith("/") || path.contains("\\") || path.contains("\t") || path.contains("\n") || path.contains("\r")) {
+        return false;
+      }
+
+    for (String part : path.split("/", -1)) {
+        if (part.isEmpty() || part.equals(".") || part.equals("..")) {
+          return false;
+        }
+      }
+      return true;
+  }
+
+  static String sha256(Path file) {
+    try (InputStream in = Files.newInputStream(file)) {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] buffer = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(buffer)) != -1) {
+          md.update(buffer, 0, n);
+        }
+        return HexFormat.of().formatHex(md.digest());
+      } catch (IOException e) {
+        die("can't read " + file + ": " + e.getMessage());
+        return null;
+      } catch (NoSuchAlgorithmException e) {
+        throw new IllegalStateException(e);
+      }
+  }
+
+  static void pushFolder(Path folder, String remote) {
+    if (!Files.isDirectory(folder)) {
+      die(folder + " is not a folder");
+    }
+    Path root = folder.toAbsolutePath().normalize();
+    if (remote == null) {
+      if (root.getFileName() == null) {
+        die("give a name for the folder on the server like 'cove push -r " + folder + " example/");
+      }
+      remote = root.getFileName().toString();
+    }
+    if (!remote.endsWith("/")) {
+      remote += "/";
+    }
+
+    List<Path> paths = new ArrayList<>();
+    try (Stream<Path> walk = Files.walk(root)) {
+      paths = walk.toList();
+    } catch (IOException | UncheckedIOException e) {
+      die("can't read " + folder + ": " + e.getMessage());
+    }
+
+    Map<String, Path> plan = new TreeMap<>();
+    List<String> bad = new ArrayList<>();
+
+    for (Path p : paths) {
+        if (!Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
+          continue;
+        }
+
+        List<String> parts = new ArrayList<>();
+        for (Path part : root.relativize(p)) {
+          parts.add(part.toString());
+        }
+
+        boolean hidden = false;
+        for (String part : parts) {
+          if (part.startsWith(".")) {
+            hidden = true;
+          }
+        }
+
+      if (hidden || p.getFileName().toString().endsWith(".part")) {
+        continue;
+      }
+
+      String name = remote + String.join("/", parts);
+      if (isValidName(name)) {
+        plan.put(name, p);
+      } else {
+        bad.add(name);
+      }
+    }
+
+    if (!bad.isEmpty()) {
+      System.err.println("the server would refuse these names:");
+      for (String b : bad) {
+        System.err.println(" " + b.replace("\t", "\\t").replace("\n", "\\n"));
+      }
+
+      die("nothing was pushed. rename the mentioned files and try again");
+    }
+
+    if (plan.isEmpty()) {
+      System.out.println("no files found in " + folder);
+      return;
+    }
+
+    Map<String, String> onServer = new HashMap<>();
+
+    for (Entry e : fileList()) {
+      onServer.put(e.path(), e.hash());
+    }
+
+
+    int pushed = 0;
+    int unchanged = 0;
+
+    for (Map.Entry<String, Path> item : plan.entrySet()) {
+      if (sha256(item.getValue()).equals(onServer.get(item.getKey()))) {
+        unchanged++;
+      } else {
+        upload(item.getValue(), item.getKey());
+        pushed++;
+      }
+    }
+    System.out.println("pushed " + pushed + " files. " + unchanged + " unchaged (already a copy on the server)");
+}
+
+//folder pull
+
+static void pullFolder(String remote, Path dest) {
+    String folder = remote.replaceAll("/+$", "");
+    if (folder.isEmpty()) {
+      die("give a folder name like 'cove pull -r EXAMPLE");
+    }
+    String prefix = folder + "/";
+
+    String keep = folder.substring(folder.lastIndexOf('/') + 1);
+    Path base = dest.toAbsolutePath().normalize().resolve(keep).normalize();
+
+    Map<String, Path> plan = new TreeMap<>();
+    for (Entry e : fileList()) {
+      if (!e.path().startsWith(prefix)) {
+        continue;
+      }
+
+      String rest = e.path().substring(prefix.length());
+      Path target = base.resolve(rest).normalize();
+
+      if (!isValidName(rest) || !target.startsWith(base)) {
+        die("refusing to pull " + e.path() + ": it would land outside " + base + ". nothing was pulled");
+      }
+
+      plan.put(e.path(), target);
+    }
+
+    if (plan.isEmpty()) {
+      die("no files under " + prefix + " on server");
+    }
+
+    for (Map.Entry<String, Path> item : plan.entrySet()) {
+      try {
+        Files.createDirectories(item.getValue().getParent());
+      } catch (IOException e) {
+        die("can't create " + item.getValue().getParent() + ": " + e.getMessage());
+      }
+      download(item.getKey(), item.getValue(), null);
+    }
+    System.out.println("pulled " + plan.size() + " files. into " + base);
   }
 }
