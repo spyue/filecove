@@ -18,9 +18,6 @@ files between my computers for school as well as controlling music and video for
 ## Features in progress
 
 - Some sort of auto folder sync between selected devices
-
-<!-- - Pushing and pulling entire folders -->
-
 - Auto deletion of old versions (currently they don't auto delete causing storage overuse)
 - Per-device tokens
 - OpenBSD support
@@ -53,11 +50,11 @@ make a token with:
 
 - Get the .jar from before
 - run the install-client.sh script for your device:
-  | System | Command | Install into |
-  | --- | --- | --- |
-  | Linux, for your user | 'sh scripts/install-client.sh filecove.jar' | '~/.local' |
-  | Android (termux) | 'sh scripts/install-client.sh filecove.jar "$PREFIX"' | termux's own folders |
-  | Linux, for all users | 'sudo sh scripts/install-client.sh filecove.jar /usr/local' | '/usr/local' |
+  | System               | Command                                                     | Install into         |
+  | -------------------- | ----------------------------------------------------------- | -------------------- |
+  | Linux, for your user | 'sh scripts/install-client.sh filecove.jar'                 | '~/.local'           |
+  | Android (termux)     | 'sh scripts/install-client.sh filecove.jar "$PREFIX"'       | termux's own folders |
+  | Linux, for all users | 'sudo sh scripts/install-client.sh filecove.jar /usr/local' | '/usr/local'         |
 
 ### Make sure its bin folder is in your path
 
